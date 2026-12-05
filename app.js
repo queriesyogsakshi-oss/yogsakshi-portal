@@ -35,6 +35,11 @@
     camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3.2"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     rupee: '<path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3c6.67 0 6.67-10 0-10"/>',
+    wallet: '<path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"/><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M22 12h-5a2 2 0 0 0 0 4h5z"/>',
+    trend: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
     mail: '<rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="m22 7.5-10 6-10-6"/>',
     userplus: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>',
     userminus: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 11h-6"/>',
@@ -199,6 +204,7 @@
     renewals: { label: 'Renewals', icon: 'renewals', roles: ['Admin', 'Renewals'], render: renderRenewals, fetch: () => call('apiRenewals') },
     classes: { label: 'Classes', icon: 'classes', roles: ['Admin'], render: renderClasses, fetch: () => call('apiClasses') },
     leaves: { label: 'Leave requests', short: 'Leaves', icon: 'leaves', roles: ['Admin'], render: renderLeaves, fetch: () => call('apiLeaves') },
+    finance: { label: 'Finance', icon: 'rupee', roles: ['Admin'], render: renderFinance, fetch: () => call('apiFinance') },
     announce: { label: 'Announce', icon: 'announce', roles: ['Admin'], render: renderAnnounce },
     myclasses: { label: 'My classes', icon: 'myclasses', roles: ['Trainer', 'Admin'], needsTrainer: true, render: renderMyClasses, fetch: () => call('apiTrainer') },
     leave: { label: 'Apply for leave', short: 'Leave', icon: 'leave', roles: ['Trainer'], needsTrainer: true, render: renderLeaveForm, fetch: () => call('apiTrainer') },
@@ -263,7 +269,7 @@
     let nav = '';
     if (adminGroups) {
       const g1 = ['overview', 'verify', 'members', 'renewals'].filter((k) => keys.indexOf(k) >= 0);
-      const g2 = ['classes', 'leaves', 'myclasses'].filter((k) => keys.indexOf(k) >= 0);
+      const g2 = ['classes', 'finance', 'leaves', 'myclasses'].filter((k) => keys.indexOf(k) >= 0);
       const g3 = ['announce', 'tools'].filter((k) => keys.indexOf(k) >= 0);
       nav = g1.map(navBtn).join('') + '<div class="group">Studio</div>' + g2.map(navBtn).join('') + '<div class="group">Reach out</div>' + g3.map(navBtn).join('');
     } else nav = keys.map(navBtn).join('');
@@ -394,9 +400,13 @@
   /** Columns (stacked when several series). Every column has a hover/focus tooltip; a table view sits beside it. */
   function columns(box, o) {
     box.classList.add('chart');
+    let lastW = 0;
     const draw = () => {
       if (!box.isConnected) return;
       const W = Math.max(240, box.clientWidth), H = o.height || 210;
+      if (W === lastW) return;
+      if (lastW) box.classList.add('no-anim');
+      lastW = W;
       const padL = o.yAxis === false ? 4 : 42, padR = 4, padT = 22, padB = o.xsub ? 38 : 26;
       const totals = o.data.map((d) => o.series.reduce((a, s) => a + (Number(d.values[s.k]) || 0), 0));
       const max = niceMax(Math.max.apply(null, totals.concat([o.minMax || 0])));
@@ -1009,6 +1019,242 @@
     } catch (e) { lb.innerHTML = '<h2>Leave request</h2><p class="muted">' + h(e.message) + '</p>'; }
   }
 
+  /* ---------------- finance (admins) ---------------- */
+  const FIN = { sel: null, add: {}, rr: null, newPm: null, fee: null, ads: 0 };
+  const FIN_CHIP = { 'Profitable': ['ok', 'check'], 'Breakeven': ['info', 'minus'], 'At risk': ['warn', 'alert'], 'Loss-making': ['bad', 'trend'], 'No data': ['plain', 'minus'] };
+  const sgn = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + money(Math.abs(n)).replace('-', '');
+  const pctOf = (a, b) => (b ? Math.round(a / b * 100) : 0);
+
+  function renderFinance(d) {
+    const M = window.YSAssistant.finModel(d, FIN);
+    const firstRev = M.months.findIndex((m) => m.totals.revenue > 0 || m.kind !== 'past');
+    const months = M.months.slice(Math.max(0, firstRev));
+    if (FIN.sel == null || !months.some((m) => m.key === FIN.sel)) FIN.sel = M.months[M.curIdx].key;
+    const m = months.find((x) => x.key === FIN.sel);
+    const T = m.totals;
+    const isF = m.kind === 'future', isC = m.kind === 'current';
+    const noPay = d.batches.filter((b) => b.pay == null);
+    const tile = (label, val, ic, sub, tone) => '<div class="tile' + (tone ? ' ' + tone : '') + '" style="cursor:default"><div class="ic">' + icon(ic) + '</div><div class="v">' + val + '</div><div class="l">' + h(label) + (sub ? '<br><span style="font-size:11.5px">' + h(sub) + '</span>' : '') + '</div></div>';
+    const v = view();
+    v.innerHTML =
+      (noPay.length ? '<div class="banner">' + icon('alert') + '<span>Pay per class isn\'t set for <b>' + h(noPay.map((b) => b.name).join(', ')) + '</b>, so those classes count as ₹0. Set it under <b>Trainer pay</b> below.</span></div>' : '') +
+      '<div class="toolbar" style="margin-bottom:14px"><div class="segs" role="tablist">' + months.map((x) => '<button data-mk="' + x.key + '" class="' + (x.key === m.key ? 'on' : '') + '">' + h(x.label.split(' ')[0]) +
+        (x.kind === 'future' ? ' <em>forecast</em>' : x.kind === 'current' ? ' <em>now</em>' : '') + '</button>').join('') + '</div></div>' +
+      '<div class="fin-k">' +
+        tile(isF ? 'Revenue (forecast)' : 'Revenue earned', money(T.revenue), 'trend', isC ? 'this month, from plans already paid' : isF ? 'paid plans + expected renewals & joins' : plural(T.members, 'paying member')) +
+        tile('Trainer pay', money(T.trainer), 'myclasses', d.batches.map((b) => b.trainer).filter((x, i, a) => a.indexOf(x) === i).length + ' trainers · per class') +
+        tile('Other costs', money(T.direct + T.overheads), 'wallet', 'salaries, ads and more') +
+        tile(T.profit >= 0 ? 'Profit' : 'Loss', sgn(T.profit), T.profit >= 0 ? 'check' : 'alert', T.revenue ? pctOf(T.profit, T.revenue) + '% margin' : '', T.profit >= 0 ? 'fin-pos' : 'fin-neg') +
+        (isF ? '' : tile('Cash collected', money(T.cash), 'rupee', 'payments received in ' + m.label.split(' ')[0])) +
+      '</div>' +
+      '<div class="grid g2 mt" style="align-items:start"><div class="card" id="finChartCard"><div class="card-h"><h3>Profit by month</h3><div class="tgl"><button class="on" data-v="chart">Chart</button><button data-v="table">Table</button></div></div>' +
+        '<div class="legend" style="margin:-4px 0 6px"><span><i style="background:var(--fin-pos)"></i>Profit</span><span><i style="background:var(--fin-neg)"></i>Loss</span><span><i style="background:repeating-linear-gradient(45deg,#cfc7b8 0 2px,transparent 2px 4px)"></i>Forecast</span></div><div class="chart-area"></div></div>' +
+        '<div class="card"><div class="card-h"><h3>Where the money goes <span class="sub">· ' + h(m.label) + '</span></h3></div>' + moneyBars(m) + '</div></div>' +
+      '<h2 class="sec">Batches · ' + h(m.label) + (isF ? ' (forecast)' : isC ? ' (whole month)' : '') + '</h2><div class="fin-batches">' + m.batches.map((b, bi) => batchCard(b, bi, m)).join('') + '</div>' +
+      forecastCard(M, d) +
+      expensesCard(d, m) +
+      payCard(d);
+    // events
+    v.querySelectorAll('[data-mk]').forEach((b) => (b.onclick = () => { FIN.sel = b.dataset.mk; rerender(); }));
+    v.querySelectorAll('[data-addm]').forEach((b) => (b.onclick = () => { const k = b.dataset.addm; FIN.add[k] = Math.max(0, (FIN.add[k] || 0) + (+b.dataset.d)); rerender(); }));
+    v.querySelectorAll('[data-fs]').forEach((inp) => (inp.oninput = () => {
+      FIN[inp.dataset.fs] = inp.value === '' ? null : Number(inp.value);
+      const out = v.querySelector('[data-fo="' + inp.dataset.fs + '"]'); if (out) out.textContent = inp.dataset.fs === 'rr' ? inp.value + '%' : inp.dataset.fs === 'newPm' ? inp.value : money(inp.value);
+      clearTimeout(FIN.t); FIN.t = setTimeout(rerender, 120);
+    }));
+    const rs = v.querySelector('[data-freset]'); if (rs) rs.onclick = () => { FIN.rr = FIN.newPm = FIN.fee = null; FIN.ads = 0; FIN.add = {}; rerender(); };
+    bindExpenses(d);
+    bindPay(d);
+    mountChartCard('finChartCard', (area) => profitChart(area, months, m.key), '<table><thead><tr><th>Month</th><th class="num">Revenue</th><th class="num">Trainer pay</th><th class="num">Other costs</th><th class="num">Profit</th></tr></thead><tbody>' +
+      months.map((x) => '<tr><td>' + h(x.label) + (x.kind === 'future' ? ' <span class="small muted">forecast</span>' : '') + '</td><td class="num">' + money(x.totals.revenue) + '</td><td class="num">' + money(x.totals.trainer) + '</td><td class="num">' + money(x.totals.direct + x.totals.overheads) +
+        '</td><td class="num"><b style="color:var(' + (x.totals.profit >= 0 ? '--fin-pos' : '--fin-neg') + ')">' + sgn(x.totals.profit) + '</b></td></tr>').join('') + '</tbody></table>');
+    countUps(v);
+    const seg = v.querySelector('.segs'), onb = seg && seg.querySelector('button.on');
+    if (seg && onb && seg.scrollWidth > seg.clientWidth) seg.scrollLeft = Math.max(0, onb.offsetLeft - seg.clientWidth / 2 + onb.offsetWidth / 2);
+    function rerender() { const y = window.scrollY; v.className = 'no-anim'; renderFinance(d); window.scrollTo(0, y); }
+  }
+
+  function moneyBars(m) {
+    const T = m.totals;
+    const items = [{ label: 'Revenue', value: T.revenue, tone: 'rev' }];
+    m.batches.forEach((b) => { if (b.trainerCost) items.push({ label: 'Trainer · ' + b.coach, sub: b.name + ' · ' + b.classes + ' classes × ' + money(b.pay || 0), value: b.trainerCost }); });
+    const cats = Object.assign({}, m.byCat || {});
+    if (m.k >= 0 && +FIN.ads) cats['Meta ads (what-if)'] = +FIN.ads;
+    Object.keys(cats).sort((a, b) => cats[b] - cats[a]).forEach((c) => items.push({ label: c, value: cats[c] }));
+    const max = Math.max(1, ...items.map((x) => x.value));
+    return '<div class="mbars">' + items.map((x, i) => '<div class="mb"><div class="nm"><b>' + h(x.label) + '</b>' + (x.sub ? '<span>' + h(x.sub) + '</span>' : '') + '</div><div class="bar-area"><div class="bar' + (x.tone ? ' ' + x.tone : '') +
+      '" style="width:' + (x.value / max * 78).toFixed(1) + '%;animation-delay:' + i * 50 + 'ms"></div><span class="v">' + money(x.value) + '</span></div></div>').join('') +
+      (items.length === 1 ? '<p class="small muted" style="margin:6px 0 0">No costs yet — set trainer pay and add expenses below.</p>' : '') + '</div>';
+  }
+
+  function batchCard(b, bi, m) {
+    const [tone, ic] = FIN_CHIP[b.status] || FIN_CHIP['No data'];
+    const cover = b.cost ? Math.min(150, b.revenue / b.cost * 100) : 0;
+    const fee = b.fee || 1500;
+    let insight;
+    if (b.status === 'Loss-making' || (b.status === 'Breakeven' && b.profit < 0)) {
+      const gap = -b.profit, n = Math.ceil(gap / fee);
+      insight = 'Needs <b>' + money(gap) + ' more a month</b> to break even — about <b>' + plural(n, 'more member') + '</b> at ' + money(fee) + '/month.';
+    } else if (b.status === 'Breakeven') {
+      insight = 'Just covering its costs. <b>' + plural(Math.max(1, Math.ceil(b.cost * 0.2 / fee)), 'more member') + '</b> would give it a healthy 20% margin.';
+    } else if (b.status === 'At risk') {
+      const nx = b.next; const gap = -nx.profit;
+      insight = 'Profitable now, but next month only <b>' + money(nx.revenue) + '</b> is coming in against <b>' + money(nx.cost) + '</b> of costs. Needs about <b>' + plural(Math.ceil(gap / fee), 'renewal') + '</b> to stay above water.';
+    } else if (b.status === 'Profitable') {
+      insight = 'Covers its costs with <b>' + money(b.profit) + '</b> to spare' + (b.revenue ? ' (' + pctOf(b.profit, b.revenue) + '% margin)' : '') + '.';
+    } else insight = 'No members or costs recorded for this batch yet.';
+    const add = FIN.add[b.name] || 0;
+    return '<div class="card fin-b rise" style="animation-delay:' + bi * 60 + 'ms"><div class="card-h"><div class="grow"><h3>' + h(b.name) + '</h3><div class="small muted">' + h(b.coach || '') + ' · ' + plural(b.w != null ? b.w : b.members, 'member') + '</div></div>' +
+      '<span class="chip ' + tone + '">' + h(b.status) + '</span></div>' +
+      '<div class="fin-profit ' + (b.profit >= 0 ? 'pos' : 'neg') + '">' + sgn(b.profit) + '<span>' + (b.profit >= 0 ? 'profit' : 'loss') + (m.kind === 'future' ? ' (forecast)' : '') + '</span></div>' +
+      '<div class="cover"><div class="track' + (cover < 100 ? ' warn' : '') + '"><div style="width:' + Math.min(100, cover / 1.5).toFixed(1) + '%"></div><i style="left:' + (100 / 1.5).toFixed(1) + '%"></i></div>' +
+      '<div class="row small muted" style="justify-content:space-between;margin-top:4px"><span>Revenue covers ' + Math.round(cover) + '% of costs</span><span>break-even line</span></div></div>' +
+      '<dl class="fin-dl"><dt>Revenue</dt><dd>' + money(b.revenue) + (b.renew || b.fresh ? '<span> incl. ' + [b.renew ? money(b.renew) + ' renewals' : '', b.fresh ? money(b.fresh) + ' new' : ''].filter(Boolean).join(' + ') + '</span>' : '') + (b.added ? '<span> incl. ' + money(b.added) + ' what-if</span>' : '') + '</dd>' +
+      '<dt>Trainer pay</dt><dd>−' + money(b.trainerCost) + '<span>' + b.classes + ' classes × ' + (b.pay == null ? 'not set' : money(b.pay)) + '</span></dd>' +
+      (b.direct ? '<dt>Batch costs</dt><dd>−' + money(b.direct) + '</dd>' : '') +
+      '<dt>Shared costs</dt><dd>−' + money(b.share) + '<span>salaries, ads… split by members</span></dd></dl>' +
+      '<p class="fin-ins">' + insight + '</p>' +
+      (m.kind === 'past' ? '' : '<div class="fin-what"><span class="small muted">What if:</span><button class="icon-btn sm" data-addm="' + h(b.name) + '" data-d="-1" aria-label="Fewer members"' + (add ? '' : ' disabled') + '>' + icon('minus') + '</button><b>' + (add ? '+' + add : '0') + '</b><button class="icon-btn sm" data-addm="' + h(b.name) + '" data-d="1" aria-label="More members">' + icon('plus') + '</button><span class="small muted">more members</span></div>') +
+      '</div>';
+  }
+
+  function forecastCard(M, d) {
+    const st = d.stats || {};
+    const fut = M.months.filter((m) => m.k > 0);
+    const slider = (key, label, min, max, step, val, fmt, note) => '<div class="fs"><div class="row" style="justify-content:space-between"><label class="lb" style="margin:0">' + h(label) + '</label><b data-fo="' + key + '">' + fmt(val) + '</b></div>' +
+      '<input type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + val + '" data-fs="' + key + '" aria-label="' + h(label) + '"><div class="small muted">' + h(note) + '</div></div>';
+    const n1 = fut[0];
+    const need = n1 && n1.totals.profit < 0 ? Math.ceil(-n1.totals.profit / (M.fee || 1500)) : 0;
+    return '<div class="card mt fin-fc"><div class="card-h"><h3>Forecast · next 3 months</h3><button class="btn quiet sm" data-freset>Reset</button></div>' +
+      '<p class="small muted" style="margin:-6px 0 14px">Starts from plans already paid. Move the sliders to see what renewals, new joins and ad spend do to profit — the batch cards and chart above update too.</p>' +
+      '<div class="fin-sl">' +
+        slider('rr', 'Renewal rate', 0, 100, 5, M.rr, (x) => x + '%', st.renewalRate == null ? 'No plans ended recently — using 60%' : 'Last 120 days: ' + st.renewed + ' of ' + st.ended + ' renewed (' + st.renewalRate + '%)') +
+        slider('newPm', 'New members a month', 0, 30, 1, M.newPm, (x) => String(x), 'Last 3 months: ' + (st.newPerMonth || 0) + ' a month') +
+        slider('fee', 'Average fee a month', 500, 5000, 100, M.fee, money, 'Per member per month (plans spread over their months)') +
+        slider('ads', 'Extra Meta ads a month', 0, 30000, 500, +FIN.ads || 0, money, 'On top of the ad costs already in Expenses') +
+      '</div><div class="tbl-wrap" style="margin-top:14px"><table><thead><tr><th>Month</th><th class="num">Revenue</th><th class="num">Costs</th><th class="num">Profit</th><th class="hide-sm">Batches in loss</th></tr></thead><tbody>' +
+      fut.map((x) => '<tr><td>' + h(x.label) + '</td><td class="num">' + money(x.totals.revenue) + '</td><td class="num">' + money(x.totals.cost) + '</td><td class="num"><b style="color:var(' + (x.totals.profit >= 0 ? '--fin-pos' : '--fin-neg') + ')">' + sgn(x.totals.profit) + '</b></td>' +
+        '<td class="hide-sm small">' + (x.batches.filter((b) => b.status === 'Loss-making').map((b) => h(b.name.replace(' Batch', ''))).join(', ') || '—') + '</td></tr>').join('') + '</tbody></table></div>' +
+      (n1 ? '<p class="fin-ins" style="margin-top:12px">' + (need ? 'To break even in ' + h(n1.label.split(' ')[0]) + ', the studio needs about <b>' + plural(need, 'more paying member') + '</b> (or ' + money(-n1.totals.profit) + ' more revenue).' : 'On these numbers the studio stays profitable in ' + h(n1.label.split(' ')[0]) + '. 🌿') + '</p>' : '') + '</div>';
+  }
+
+  function expensesCard(d, m) {
+    const inMonth = d.expenses.filter((e) => {
+      if (e.monthly) return e.date <= m.to && (!e.until || e.until >= m.from);
+      return e.date >= m.from && e.date <= m.to;
+    });
+    const total = inMonth.reduce((a, e) => a + e.amount, 0);
+    return '<div class="card mt" id="expCard"><div class="card-h"><h3>Expenses <span class="sub">· ' + h(m.label) + ' · ' + money(total) + '</span></h3><button class="btn sm" data-addexp>' + icon('plus') + 'Add expense</button></div>' +
+      '<div class="a-chips" style="margin:-4px 0 12px">' + [['Salary', 'Pulkit', true], ['Salary', 'Sarthak', true], ['Meta ads', 'Meta ads', false], ['Software & tools', 'Zoom subscription', true]].map((q) =>
+        '<button type="button" data-qexp="' + h(JSON.stringify(q)) + '">+ ' + h(q[1]) + '</button>').join('') + '</div>' +
+      (inMonth.length ? '<div class="items">' + inMonth.map((e) => '<div class="item compact" style="padding:10px 12px"><span class="exp-ic">' + icon(e.cat === 'Salary' ? 'members' : e.cat === 'Meta ads' || e.cat === 'Marketing' ? 'announce' : e.cat === 'Trainer (extra)' ? 'myclasses' : 'wallet') + '</span>' +
+        '<div class="grow"><b>' + h(e.desc || e.cat) + '</b><div class="meta">' + h([e.cat, e.batch || 'whole studio', e.monthly ? 'every month' + (e.until ? ' until ' + fd(e.until) : '') : fd(e.date)].join(' · ')) + '</div></div>' +
+        '<b class="num" style="white-space:nowrap">' + money(e.amount) + '</b><div class="acts">' + (e.monthly && !e.until ? '<button class="btn quiet sm" data-xend="' + h(e.id) + '" title="Stop after this month">' + icon('stop') + '<span class="hide-sm">Stop</span></button>' : '') +
+        '<button class="btn quiet sm" data-xdel="' + h(e.id) + '" title="Delete">' + icon('trash') + '</button></div></div>').join('') + '</div>'
+        : '<div class="empty" style="padding:14px">No expenses in ' + h(m.label) + ' yet. Add salaries and ad spend so profit is right.</div>') + '</div>';
+  }
+  function bindExpenses(d) {
+    const v = view();
+    const b = v.querySelector('[data-addexp]'); if (b) b.onclick = () => expenseModal(d, {});
+    v.querySelectorAll('[data-qexp]').forEach((x) => (x.onclick = () => { const q = JSON.parse(x.dataset.qexp); expenseModal(d, { cat: q[0], desc: q[1], monthly: q[2] }); }));
+    v.querySelectorAll('[data-xdel]').forEach((x) => (x.onclick = async () => {
+      const e = d.expenses.find((y) => y.id === x.dataset.xdel);
+      if (!(await ask({ title: 'Delete this expense?', html: '<b>' + h(e.desc || e.cat) + '</b> · ' + money(e.amount) + (e.monthly ? ' every month — this removes it from <b>every</b> month. To keep past months, use Stop instead.' : ''), ok: 'Delete', danger: true }))) return;
+      busy(x, async () => { try { await call('apiExpenseAction', e.id, 'delete'); toast('Expense deleted'); load('finance', true); } catch (er) { toast(er.message, true); } });
+    }));
+    v.querySelectorAll('[data-xend]').forEach((x) => (x.onclick = async () => {
+      const e = d.expenses.find((y) => y.id === x.dataset.xend);
+      if (!(await ask({ title: 'Stop this expense after this month?', html: '<b>' + h(e.desc || e.cat) + '</b> stays in past months and this month, then stops.', ok: 'Stop after this month' }))) return;
+      busy(x, async () => { try { await call('apiExpenseAction', e.id, 'end'); toast('Stopped after this month'); load('finance', true); } catch (er) { toast(er.message, true); } });
+    }));
+  }
+  function expenseModal(d, pre) {
+    const t = todayIso();
+    openLayer('<div class="scrim" data-x></div><div class="modal" role="dialog" aria-modal="true" aria-label="Add expense"><button class="icon-btn close" data-x aria-label="Close">' + icon('x') + '</button>' +
+      '<h3>Add expense</h3><p>Salaries and ad budgets can repeat every month automatically.</p>' +
+      '<div class="grid g2" style="gap:12px"><div><label class="lb">Category</label><select id="exCat">' + opts(d.categories, pre.cat || 'Other') + '</select></div>' +
+      '<div><label class="lb">Amount (₹)</label><input type="number" id="exAmt" min="1" step="1" inputmode="numeric" placeholder="e.g. 8000"></div></div>' +
+      '<div class="field" style="margin-top:12px"><label class="lb">What is it?</label><input type="text" id="exDesc" maxlength="200" placeholder="e.g. Pulkit — monthly salary" value="' + h(pre.desc || '') + '"></div>' +
+      '<div class="grid g2" style="gap:12px"><div><label class="lb" id="exDateL">' + (pre.monthly ? 'Starts from' : 'Date') + '</label><input type="date" id="exDate" value="' + (pre.monthly ? t.slice(0, 8) + '01' : t) + '"></div>' +
+      '<div><label class="lb">Batch</label><select id="exBatch"><option value="">Whole studio (shared)</option>' + d.batches.map((b) => '<option>' + h(b.name) + '</option>').join('') + '</select></div></div>' +
+      '<div style="margin-top:14px"><label class="switch"><input type="checkbox" id="exMon"' + (pre.monthly ? ' checked' : '') + '><i></i>Repeats every month</label></div>' +
+      '<div class="field" id="exUntilW" style="margin-top:12px"' + (pre.monthly ? '' : ' hidden') + '><label class="lb">Until (optional)</label><input type="date" id="exUntil"></div>' +
+      '<div class="acts"><button class="btn ghost" data-x>Cancel</button><button class="btn" id="exGo">' + icon('plus') + 'Add</button></div></div>');
+    const mon = document.getElementById('exMon');
+    mon.onchange = () => { document.getElementById('exUntilW').hidden = !mon.checked; document.getElementById('exDateL').textContent = mon.checked ? 'Starts from' : 'Date'; };
+    setTimeout(() => document.getElementById(pre.desc ? 'exAmt' : 'exDesc').focus(), 80);
+    document.getElementById('exGo').onclick = () => {
+      const p = { cat: document.getElementById('exCat').value, amount: document.getElementById('exAmt').value, desc: document.getElementById('exDesc').value.trim(),
+        date: document.getElementById('exDate').value, batch: document.getElementById('exBatch').value, monthly: mon.checked, until: document.getElementById('exUntil').value };
+      if (!(+p.amount > 0)) return toast('Enter an amount', true);
+      busy(document.getElementById('exGo'), async () => {
+        try { await call('apiAddExpense', p); closeLayer(); toast('Expense added'); load('finance', true); } catch (e) { toast(e.message, true); }
+      });
+    };
+  }
+
+  function payCard(d) {
+    return '<div class="card mt" id="payCard"><div class="card-h"><h3>Trainer pay per class</h3></div><p class="small muted" style="margin:-6px 0 12px">Trainer pay each month = classes actually held (Mon–Fri, minus cancelled) × this amount.</p>' +
+      '<div class="pay-grid">' + d.batches.map((b) => '<div class="pay-row"><div><b>' + h(b.name) + '</b><span>' + h(b.trainer) + '</span></div><div class="pay-in"><span>₹</span><input type="number" min="0" step="10" inputmode="numeric" data-pay="' + h(b.name) + '" value="' + (b.pay == null ? '' : b.pay) + '" placeholder="not set" aria-label="Pay per class for ' + h(b.name) + '"></div></div>').join('') +
+      '</div><div style="text-align:right;margin-top:12px"><button class="btn" id="paySave">' + icon('check') + 'Save pay</button></div></div>';
+  }
+  function bindPay(d) {
+    const b = document.getElementById('paySave'); if (!b) return;
+    b.onclick = () => busy(b, async () => {
+      const list = [...view().querySelectorAll('[data-pay]')].map((i) => ({ batch: i.dataset.pay, pay: i.value }));
+      try { await call('apiSetTrainerPay', list); toast('Trainer pay saved'); load('finance', true); } catch (e) { toast(e.message, true); }
+    });
+  }
+
+  function profitChart(box, months, selKey) {
+    box.classList.add('chart');
+    const css = getComputedStyle(document.documentElement);
+    const POS = css.getPropertyValue('--fin-pos').trim(), NEG = css.getPropertyValue('--fin-neg').trim();
+    let lastW = 0;
+    const draw = () => {
+      if (!box.isConnected) return;
+      const W = Math.max(240, box.clientWidth), H = 230, padL = 48, padR = 4, padT = 18, padB = 28;
+      if (W === lastW) return;
+      if (lastW) box.classList.add('no-anim');
+      lastW = W;
+      const vals = months.map((m) => m.totals.profit);
+      let hi = Math.max(0, ...vals), lo = Math.min(0, ...vals);
+      const span = niceMax(Math.max(hi - lo, 1) || 1);
+      const step = span / 4;
+      hi = Math.ceil(hi / step) * step; lo = Math.floor(lo / step) * step; if (hi === lo) hi = lo + step;
+      const ih = H - padT - padB, iw = W - padL - padR, n = months.length, band = iw / n, bw = Math.min(26, band * .6);
+      const y = (v) => padT + (hi - v) / (hi - lo) * ih;
+      let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" height="' + H + '" role="img" aria-label="Profit by month"><defs><pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#fff" opacity=".0"/><line x1="0" y1="0" x2="0" y2="5" stroke="#fff" stroke-width="2.2" opacity=".55"/></pattern></defs>';
+      for (let v = lo; v <= hi + 1e-6; v += step) s += '<line class="grid-l" x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '"/><text class="tick" x="' + (padL - 8) + '" y="' + (y(v) + 4).toFixed(1) + '" text-anchor="end">' + (v < 0 ? '−' : '') + '₹' + compact(Math.abs(v)) + '</text>';
+      s += '<line class="base-l" x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y(0).toFixed(1) + '" y2="' + y(0).toFixed(1) + '" style="stroke:var(--ink-2)"/>';
+      months.forEach((m, i) => {
+        const v = m.totals.profit, cx = padL + band * i + band / 2, x = cx - bw / 2;
+        const top = Math.min(y(v), y(0)), hgt = Math.max(1, Math.abs(y(v) - y(0)));
+        const r = Math.min(4, hgt), pos = v >= 0;
+        const path = pos ? colPath(x, top, bw, hgt, r) : 'M' + x + ',' + top + 'H' + (x + bw) + 'V' + (top + hgt - r) + 'Q' + (x + bw) + ',' + (top + hgt) + ' ' + (x + bw - r) + ',' + (top + hgt) + 'H' + (x + r) + 'Q' + x + ',' + (top + hgt) + ' ' + x + ',' + (top + hgt - r) + 'Z';
+        const fut = m.kind === 'future';
+        s += '<g class="col" data-i="' + i + '" tabindex="0" aria-label="' + h(m.label + ': ' + sgn(v)) + '"><rect class="band" x="' + (padL + band * i + 2) + '" y="' + padT + '" width="' + (band - 4) + '" height="' + ih + '" rx="8"' + (m.key === selKey ? ' style="opacity:1;fill:rgba(21,21,21,.05)"' : '') + '/>' +
+          '<g class="grow-y" style="animation-delay:' + i * 50 + 'ms;transform-origin:50% ' + (pos ? '100%' : '0%') + '"><path class="fade" fill="' + (pos ? POS : NEG) + '" opacity="' + (fut ? .55 : 1) + '" d="' + path + '"/>' + (fut ? '<path fill="url(#hatch)" d="' + path + '"/>' : '') + '</g>' +
+          '<text x="' + cx + '" y="' + (H - padB + 16) + '" text-anchor="middle"' + (m.key === selKey ? ' style="fill:var(--ink);font-weight:700"' : '') + '>' + h(m.label.split(' ')[0]) + '</text>' +
+          '<rect class="hit" x="' + (padL + band * i) + '" y="' + padT + '" width="' + band + '" height="' + (ih + padB) + '"/></g>';
+      });
+      box.innerHTML = s + '</svg>';
+    };
+    draw(); S.charts.push(draw);
+    const pick = (t) => t && t.closest && t.closest('g.col');
+    const on = (g, x, yy) => {
+      box.querySelectorAll('g.col.on').forEach((e) => e !== g && e.classList.remove('on'));
+      if (!g) { box.classList.remove('hovering'); hideTip(); return; }
+      g.classList.add('on'); box.classList.add('hovering');
+      const m = months[+g.dataset.i], T = m.totals;
+      showTip('<b>' + h(m.label) + (m.kind === 'future' ? ' · forecast' : '') + '</b>' + tipRow('Revenue', money(T.revenue)) + tipRow('Trainer pay', '−' + money(T.trainer)) + tipRow('Other costs', '−' + money(T.direct + T.overheads)) +
+        tipRow(T.profit >= 0 ? 'Profit' : 'Loss', sgn(T.profit)), x, yy);
+    };
+    box.onpointermove = (e) => on(pick(e.target), e.clientX, e.clientY);
+    box.onpointerleave = () => on(null);
+    box.onclick = (e) => { const g = pick(e.target); if (g) { FIN.sel = months[+g.dataset.i].key; hideTip(); const v = view(); v.className = 'no-anim'; const yy = window.scrollY; renderFinance(S.cache.finance); window.scrollTo(0, yy); } };
+  }
+
   /* ---------------- studio assistant (admins) ---------------- */
   const CHAT = { el: null, data: null, loadedAt: 0, loading: null };
   function mountAssistant() {
@@ -1071,7 +1317,12 @@
     body.appendChild(typing); body.scrollTop = body.scrollHeight;
     try {
       const [data] = await Promise.all([loadChatData(), new Promise((r) => setTimeout(r, greet ? 150 : 380))]);
-      const a = window.YSAssistant.answer(greet ? 'hi' : q, data);
+      let a = window.YSAssistant.answer(greet ? 'hi' : q, data);
+      if (a.kind === 'needFinance') {
+        const fin = S.cache.finance && Date.now() - (S.loadedAt.finance || 0) < 60000 ? S.cache.finance : await call('apiFinance');
+        S.cache.finance = fin; S.loadedAt.finance = Date.now();
+        a = window.YSAssistant.answer(q, Object.assign({}, data, { finance: fin }));
+      }
       typing.outerHTML = botHtml(a);
     } catch (e) {
       typing.outerHTML = '<div class="msg bot"><div class="bubble"><p class="a-x">Couldn’t read the data: ' + h(e.message) + '</p></div></div>';

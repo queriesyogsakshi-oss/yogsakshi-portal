@@ -147,7 +147,7 @@
       expired: ['Whose plan ends in 7 days?', 'Who renewed this month?', 'Active members by batch'],
       demo: ['New joins this week', 'Waiting for verification', 'Business this month'],
       pending: ['Business this month', 'New joins this week', 'Whose plan ends in 7 days?'],
-      general: ['Who renewed this week?', 'New joins this week', 'Business this month', 'Whose plan ends in 7 days?', 'Expired, not renewed', 'Active members by batch']
+      general: ['Who renewed this week?', 'New joins this week', 'Business this month', 'Profit this month', 'Which batch is in loss?', 'Whose plan ends in 7 days?', 'Expired, not renewed', 'Active members by batch']
     };
     return all[kind] || all.general;
   }
@@ -162,7 +162,7 @@
     const isCount = /\b(how many|kitne|kitni|count|number of|total)\b/.test(q);
 
     if (!q0 || /^\s*(hi|hello|hey|namaste|hii+|help|menu|start|\?)\s*$/.test(q)) {
-      return { kind: 'help', title: 'Studio assistant', text: 'Ask me about renewals, new joins, business, plans ending, demos, batches or any member by name. I read your Sheet directly — nothing leaves the portal.', chips: chipsFor('general') };
+      return { kind: 'help', title: 'Studio assistant', text: 'Ask me about renewals, new joins, business, profit, expenses, plans ending, batches or any member by name. I read your Sheet directly — nothing leaves the portal.', chips: chipsFor('general') };
     }
 
     // a member by name
@@ -183,6 +183,12 @@
         renewals: paid.filter((r) => r.type === 'Renewal').length, since: (mine.map((r) => r.start || r.payDate).filter(Boolean).sort()[0]) || '',
         history: paid.slice().sort(by('payDate', true)).map((r) => ({ date: r.payDate, plan: r.plan, fee: r.fee, mode: r.mode, type: r.type }))
       }, text: '', chips: [] };
+    }
+
+    // finance: profit, expenses, trainer pay, batch profitability (needs the Finance data)
+    if (FIN_RE.test(q)) {
+      if (!data.finance) return { kind: 'needFinance' };
+      return financeAnswer(q, data, ty);
     }
 
     // pending verification
@@ -322,6 +328,118 @@
     return { kind: 'unknown', title: 'I didn’t catch that', text: 'Try asking it like one of these — or type a member’s name.', chips: chipsFor('general') };
   }
 
-  root.YSAssistant = { answer: answer, parsePeriod: parsePeriod };
+
+  const FIN_RE = /\b(profit\w*|loss|losses|loss-making|munafa|munafe|nuksan|nuksaan|fayda|faayda|expenses?|kharch\w*|costs?|salary|salaries|tankhwah|margin|break ?even|trainer pay|payout|kitna dena|dena hai|forecast|projection|pnl|p&l|risk|at risk)\b/;
+  function financeAnswer(q, data, ty) {
+    const F = data.finance;
+    const M = finModel(F, {});
+    const t = data.today;
+    const fut = /\b(next|agle|agla|aane|forecast|projection|coming|upcoming)\b/.test(q);
+    const p = parsePeriod(q, t, fut);
+    let m = p ? M.months.find((x) => x.from <= p.from && x.to >= p.from) : null;
+    if (!m && fut) m = M.months[M.curIdx + 1];
+    if (!m) m = M.months[M.curIdx];
+    const T = m.totals, when = m.label + (m.kind === 'future' ? ' (forecast)' : m.kind === 'current' ? ' (whole month)' : '');
+    const sg = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + money(Math.abs(n));
+    const tone = (st) => (st === 'Profitable' ? 'ok' : st === 'Loss-making' ? 'bad' : st === 'At risk' ? 'warn' : '');
+    const bItem = (b) => ({ name: b.name, batch: b.name, sub: b.coach + ' · ' + b.status + ' · ' + plural(b.w != null ? b.w : b.members, 'member'), right: sg(b.profit), tone: tone(b.status) });
+    const chips = ['Profit this month', 'Which batch is in loss?', 'Expenses this month', 'Trainer pay this month', 'Profit next month'];
+
+    if (/\b(trainer pay|payout|kitna dena|dena hai|trainer ko|pay to|salary of)\b/.test(q) || (/\b(trainer|trainers)\b/.test(q) && !/\bbatch\b/.test(q))) {
+      const by = {};
+      m.batches.forEach((b) => { const k = b.coach || b.name; by[k] = by[k] || { name: k, amount: 0, classes: 0, parts: [] }; by[k].amount += b.trainerCost; by[k].classes += b.classes; by[k].parts.push(b.classes + ' × ' + (b.pay == null ? 'not set' : money(b.pay)) + ' (' + b.name.replace(' Batch', '') + ')'); });
+      let list = Object.keys(by).map((k) => by[k]).sort((a, b) => b.amount - a.amount);
+      const one = list.filter((x) => q.indexOf(x.name.toLowerCase().split(' ')[0]) >= 0);
+      if (one.length === 1) {
+        const x = one[0];
+        return { kind: 'finance', title: x.name + ' · trainer pay · ' + when, big: money(x.amount), bigLabel: plural(x.classes, 'class', 'classes'),
+          text: x.parts.join('\n') + (m.kind === 'current' ? '\nCounts every class this month (Mon–Fri, minus cancelled).' : ''), chips: chips };
+      }
+      return { kind: 'finance', title: 'Trainer pay · ' + when, big: money(T.trainer), bigLabel: 'in total',
+        text: m.kind === 'current' ? 'For every class in the month (Mon–Fri, minus cancelled). So far ' + m.batches.reduce((a, b) => a + b.classesDone, 0) + ' batch-classes are done.' : 'Classes held (Mon–Fri, minus cancelled) × pay per class.',
+        items: list.map((x) => ({ name: x.name, sub: x.parts.join(' · '), right: money(x.amount) })), chips: chips };
+    }
+    if (/\b(salary|salaries|tankhwah)\b/.test(q)) {
+      const sal = (F.expenses || []).filter((e) => e.cat === 'Salary' && (e.monthly ? e.date <= m.to && (!e.until || e.until >= m.from) : e.date >= m.from && e.date <= m.to));
+      const tot = sal.reduce((a, e) => a + e.amount, 0);
+      return { kind: 'finance', title: 'Salaries · ' + when, big: money(tot), bigLabel: 'staff salaries',
+        text: (sal.length ? '' : 'No salaries added for this month — add them under Finance → Expenses.\n') + 'Trainers are paid per class: ' + money(T.trainer) + ' in ' + m.label.split(' ')[0] + '.',
+        items: sal.map((e) => ({ name: e.desc || 'Salary', sub: e.monthly ? 'every month' + (e.until ? ' until ' + fd(e.until, ty) : '') : fd(e.date, ty), right: money(e.amount) })),
+        action: { label: 'Open Finance', go: 'finance' }, chips: chips };
+    }
+    if (/\b(expenses?|kharch\w*|costs?)\b/.test(q)) {
+      const cats = Object.assign({ 'Trainer pay': T.trainer }, m.byCat || {});
+      const list = Object.keys(cats).filter((k) => cats[k]).sort((a, b) => cats[b] - cats[a]);
+      return { kind: 'finance', title: 'Costs · ' + when, big: money(T.cost), bigLabel: 'in total',
+        text: 'Revenue ' + money(T.revenue) + ' → ' + (T.profit >= 0 ? 'profit ' : 'loss ') + sg(T.profit) + '.',
+        items: list.map((k) => ({ name: k, sub: k === 'Trainer pay' ? 'classes × pay per class' : 'from the Expenses tab', right: money(cats[k]) })), action: { label: 'Open Finance', go: 'finance' }, chips: chips };
+    }
+    if (/\b(batch\w*|kaunsa|kon sa|konsa|which|risk|break ?even|loss-making)\b/.test(q)) {
+      const want = /\b(loss|nuksan|nuksaan|loss-making)\b/.test(q) ? 'Loss-making' : /\brisk\b/.test(q) ? 'At risk' : /break ?even/.test(q) ? 'Breakeven' : /\b(profit\w*|munafa|fayda|faayda)\b/.test(q) && !/\bloss\b/.test(q) ? 'Profitable' : '';
+      const list = m.batches.slice().sort((a, b) => a.profit - b.profit);
+      const hit = want ? list.filter((b) => b.status === want) : list;
+      return { kind: 'finance', title: (want ? want + ' batches' : 'Batches') + ' · ' + when, big: want ? hit.length : undefined, bigLabel: want ? (hit.length === 1 ? 'batch' : 'batches') : '',
+        text: (want && !hit.length ? 'None right now.\n' : '') + (want === 'At risk'
+          ? hit.map((b) => b.name.replace(' Batch', '') + ' is fine this month, but next month only ' + money(b.next.revenue) + ' comes in against ' + money(b.next.cost) + ' of costs unless people renew.').join('\n')
+          : want === 'Profitable' ? hit.map((b) => b.name.replace(' Batch', '') + ': ' + Math.round(b.profit / (b.revenue || 1) * 100) + '% margin').join(' · ')
+          : list.filter((b) => b.profit < 0).map((b) => b.name.replace(' Batch', '') + ' needs ' + money(-b.profit) + ' more a month (≈ ' + plural(Math.ceil(-b.profit / (b.fee || 1500)), 'member') + ')').join('\n')),
+        items: (want && hit.length ? hit : list).map(bItem), action: { label: 'Open Finance', go: 'finance' }, chips: chips };
+    }
+    return { kind: 'finance', title: (T.profit >= 0 ? 'Profit' : 'Loss') + ' · ' + when, big: sg(T.profit), bigLabel: T.revenue ? (T.profit < 0 ? '−' : '') + Math.abs(Math.round(T.profit / T.revenue * 100)) + '% margin' : '',
+      text: 'Revenue ' + money(T.revenue) + ' − trainer pay ' + money(T.trainer) + ' − other costs ' + money(T.direct + T.overheads) + '.' + (m.kind === 'future' ? '\nAssumes ' + M.rr + '% of ending plans renew and ' + M.newPm + ' new members a month.' : ''),
+      items: m.batches.slice().sort((a, b) => b.profit - a.profit).map(bItem), action: { label: 'Open Finance', go: 'finance' }, chips: chips };
+  }
+  /* ---------- finance model (shared with the Finance page) ---------- */
+  const BAND = 0.05;
+  function finModel(d, FIN) {
+    FIN = FIN || {}; FIN.add = FIN.add || {};
+    // Applies the forecast sliders and the "+ members" what-ifs to every month. Returns months with batch numbers + status.
+    const st = d.stats || {};
+    const rr = (FIN.rr == null ? (st.renewalRate == null ? 60 : st.renewalRate) : FIN.rr) / 100;
+    const newPm = FIN.newPm == null ? (st.newPerMonth || 0) : FIN.newPm;
+    const curIdx = d.months.findIndex((m) => m.kind === 'current');
+    const cur = d.months[curIdx];
+    const studioFee = FIN.fee == null ? (st.avgFee || 1500) : FIN.fee;
+    const totM = cur.batches.reduce((a, b) => a + b.members, 0);
+    const months = d.months.map((m, mi) => {
+      const k = mi - curIdx;
+      const extraAds = k >= 0 ? (+FIN.ads || 0) : 0;
+      const overheads = m.totals.overheads + extraAds;
+      const rows = m.batches.map((b, bi) => {
+        const cb = cur.batches[bi];
+        const fee = cb.members ? cb.revenue / cb.members : studioFee;
+        let revenue = b.revenue, renew = 0, fresh = 0;
+        if (k > 0) {
+          const drop = Math.max(0, cb.revenue - b.revenue);
+          renew = rr * drop;
+          fresh = newPm * k * studioFee * (totM ? cb.members / totM : 1 / m.batches.length);
+          revenue += renew + fresh;
+        }
+        const add = k >= 0 ? (FIN.add[b.name] || 0) * fee : 0;
+        revenue += add;
+        return Object.assign({}, b, { revenue: Math.round(revenue), renew: Math.round(renew), fresh: Math.round(fresh), added: Math.round(add), fee: Math.round(fee),
+          w: (k > 0 ? (cb.members || 0) : b.members) + (k >= 0 ? (FIN.add[b.name] || 0) : 0) });
+      });
+      const totW = rows.reduce((a, r) => a + r.w, 0);
+      rows.forEach((r) => {
+        r.share = Math.round(overheads * (totW ? r.w / totW : 1 / rows.length));
+        r.cost = r.trainerCost + r.direct + r.share;
+        r.profit = r.revenue - r.cost;
+      });
+      const revenue = rows.reduce((a, r) => a + r.revenue, 0) + (m.other ? m.other.revenue : 0);
+      const trainer = rows.reduce((a, r) => a + r.trainerCost, 0), direct = rows.reduce((a, r) => a + r.direct, 0);
+      const cost = trainer + direct + overheads;
+      return Object.assign({}, m, { k: k, batches: rows, totals: Object.assign({}, m.totals, { revenue: revenue, trainer: trainer, direct: direct, overheads: overheads, cost: cost, profit: revenue - cost }) });
+    });
+    months.forEach((m, mi) => m.batches.forEach((b, bi) => {
+      const band = BAND * b.cost;
+      const next = months[mi + 1] ? months[mi + 1].batches[bi] : null;
+      b.status = !b.cost && !b.revenue ? 'No data' : b.profit < -band ? 'Loss-making' : b.profit <= band ? 'Breakeven'
+        : next && m.kind !== 'past' && next.profit < -BAND * next.cost ? 'At risk' : 'Profitable';
+      b.next = next;
+    }));
+    return { months: months, rr: Math.round(rr * 100), newPm: newPm, fee: studioFee, curIdx: curIdx };
+  }
+  root.YSAssistant = { answer: answer, parsePeriod: parsePeriod, finModel: finModel };
   if (typeof module !== 'undefined') module.exports = root.YSAssistant;
 })(typeof window !== 'undefined' ? window : globalThis);
