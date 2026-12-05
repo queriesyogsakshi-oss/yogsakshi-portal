@@ -1,8 +1,8 @@
 /* Yog Sakshi portal — offline shell. Always tries the network first so updates show up straight away. */
-const CACHE = 'ys-portal-v1';
+const CACHE = 'ys-portal-v2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'logo.svg', 'logo-white.svg',
-  'lotus-white.svg', 'manifest.webmanifest', 'icons/favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
-  'fonts/jakarta-400.woff2', 'fonts/jakarta-500.woff2', 'fonts/jakarta-600.woff2', 'fonts/jakarta-700.woff2', 'fonts/fraunces.woff2'];
+  'lotus-white.svg', 'manifest.webmanifest', 'favicon.svg', 'icon-192.png', 'icon-512.png',
+  'jakarta-400.woff2', 'jakarta-500.woff2', 'jakarta-600.woff2', 'jakarta-700.woff2', 'fraunces.woff2'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
