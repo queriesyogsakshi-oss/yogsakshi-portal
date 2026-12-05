@@ -609,7 +609,9 @@
           const res = await call('apiVerify', { row: r.row, ref: r.ref, name: r.name, plan: val('plan').value, start: val('start').value, batch: val('batch').value, flex: val('flex').checked });
           box.classList.add('ok');
           box.innerHTML = '<div class="okline"><svg class="check-anim" viewBox="0 0 44 44"><circle cx="22" cy="22" r="22"/><path d="M13 22.5l6 6 12-13"/></svg><div><b>' + h(res.name) + ' is enrolled</b>' +
-            '<div class="small muted">' + h(res.plan) + ' · ' + fd(res.start) + ' → ' + fd(res.end) + ' · ' + h(res.batch) + ' · confirmation email sent</div></div></div>';
+            '<div class="small muted">' + h(res.plan) + ' · ' + fd(res.start) + ' → ' + fd(res.end) + ' · ' + h(res.batch) + ' · confirmation email sent</div></div>' +
+            (res.fee > 0 ? '<div class="acts" style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">' + invoiceButtons(res.row, res.ref, res.email) + '</div>' : '') + '</div>';
+          bindInvoiceButtons(box);
           delete S.cache.overview; delete S.cache.members; CHAT.loadedAt = 0;
           const left = list.filter((x, j) => j !== i && !document.getElementById('v' + j).classList.contains('ok')).length;
           setBadge('verify', left);
@@ -681,10 +683,60 @@
       '<dt>City</dt><dd>' + h(r.city || '—') + '</dd>' + (r.payId ? '<dt>Payment ID</dt><dd class="small">' + h(r.payId) + '</dd>' : '') + (r.notes ? '<dt>Notes</dt><dd>' + h(r.notes) + '</dd>' : '') + '</dl></div>' +
       '<div class="card"><label class="lb">Batch</label><select id="dBatch">' + opts(S.meta.batches.map((b) => b.name), r.batch) + '</select>' +
       '<div style="margin-top:14px"><label class="switch"><input type="checkbox" id="dFlex"' + (r.flex ? ' checked' : '') + (r.plan === 'Demo' ? ' disabled' : '') + '><i></i>Flexible — can join any batch</label></div></div>' +
+      '<div class="card"><div class="card-h"><h3>Invoices</h3><span class="sub">PDF · share · email</span></div><div id="dInv"></div></div>' +
       (wa ? '<a class="btn wa block" style="margin-top:14px" target="_blank" rel="noopener" href="https://wa.me/' + wa + '">' + icon('wa') + 'Chat on WhatsApp</a>' : '') + '</aside>',
     () => { if (S.tab === 'members' && S.cache.members) renderMembers(S.cache.members); });
     document.getElementById('dBatch').onchange = (e) => changeBatch(r, e.target);
     document.getElementById('dFlex').onchange = (e) => setFlex(r, e.target);
+    if (r.ref) loadInvoices(document.getElementById('dInv'), r.ref); else document.getElementById('dInv').innerHTML = '<div class="small muted">No member ID.</div>';
+  }
+
+  /* ---------------- invoices (PDF) ---------------- */
+  const canShareFiles = () => { try { return !!(navigator.canShare && navigator.canShare({ files: [new File(['x'], 'x.pdf', { type: 'application/pdf' })] })); } catch (e) { return false; } };
+  function savePdf(file) {
+    const url = URL.createObjectURL(file); const a = document.createElement('a');
+    a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  function invoiceAction(row, ref, action, btn) {
+    return busy(btn, async () => {
+      try {
+        const r = await call('apiInvoice', { row: row, ref: ref, action: action === 'email' ? 'email' : 'pdf' });
+        if (action === 'email') { toast('Invoice ' + r.invoiceNo + ' emailed to ' + r.sentTo + (r.test ? ' (test mode)' : '')); return r; }
+        const bytes = Uint8Array.from(atob(r.pdf), (c) => c.charCodeAt(0));
+        const file = new File([bytes], r.filename, { type: 'application/pdf' });
+        if (action === 'share' && canShareFiles()) {
+          try { await navigator.share({ files: [file], title: r.filename }); return r; }
+          catch (e) { if (e && e.name === 'AbortError') return r; }
+        }
+        savePdf(file); toast('Invoice ' + r.invoiceNo + ' downloaded');
+        return r;
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  function invoiceButtons(row, ref, email) {
+    return '<button class="btn ghost sm" data-inv="pdf" data-row="' + row + '" data-iref="' + h(ref) + '" title="Download PDF">' + icon('download') + '<span>PDF</span></button>' +
+      (canShareFiles() ? '<button class="btn ghost sm" data-inv="share" data-row="' + row + '" data-iref="' + h(ref) + '" title="Share (WhatsApp…)">' + icon('send') + '<span>Share</span></button>' : '') +
+      '<button class="btn ghost sm" data-inv="email" data-row="' + row + '" data-iref="' + h(ref) + '"' + (email ? '' : ' disabled title="No email address"') + ' title="Email to member">' + icon('mail') + '<span>Email</span></button>';
+  }
+  function bindInvoiceButtons(root) {
+    root.querySelectorAll('[data-inv]').forEach((b) => (b.onclick = async (e) => {
+      e.stopPropagation();
+      if (b.dataset.inv === 'email' && !(await ask({ title: 'Email this invoice?', text: 'The PDF goes to the member\'s email address.', ok: 'Send email' }))) return;
+      const r = await invoiceAction(+b.dataset.row, b.dataset.iref, b.dataset.inv, b);
+      const no = b.closest('[data-invrow]'); if (r && no) { const t = no.querySelector('.inv-no'); if (t) t.textContent = r.invoiceNo; }
+    }));
+  }
+  async function loadInvoices(box, ref) {
+    box.innerHTML = '<div class="small muted"><span class="spin" style="width:14px;height:14px"></span> Loading payments…</div>';
+    try {
+      const list = await call('apiInvoices', ref);
+      box.innerHTML = list.length ? '<div class="items">' + list.map((p) => '<div class="item inv-it" data-invrow><div class="grow"><b>' + h(p.plan === 'Demo' ? 'Demo class' : p.plan + ' plan') + ' · ' + money(p.fee) + '</b>' +
+        '<div class="meta">Paid ' + fd(p.payDate) + ' · ' + h(p.mode || '') + ' · <span class="inv-no">' + h(p.invoiceNo || 'no invoice yet') + '</span>' + (p.emailed ? ' · emailed ' + fd(p.emailed) : '') + '</div></div>' +
+        '<div class="acts">' + invoiceButtons(p.row, p.ref, p.email) + '</div></div>').join('') + '</div>'
+        : '<div class="small muted">No verified payments yet.</div>';
+      bindInvoiceButtons(box);
+    } catch (e) { box.innerHTML = '<div class="small" style="color:var(--bad)">' + h(e.message) + '</div>'; }
   }
 
   /* ---------------- renewals ---------------- */
@@ -1308,6 +1360,7 @@
     if (it && it.dataset.batch) return ask2('members in ' + it.dataset.batch);
     const sa = e.target.closest('[data-showall]');
     if (sa) { sa.parentElement.querySelectorAll('.a-it[hidden]').forEach((x) => (x.hidden = false)); sa.remove(); return; }
+    const ci = e.target.closest('[data-chatinv]'); if (ci) return invoiceAction(+ci.dataset.chatinv, ci.dataset.iref, canShareFiles() ? 'share' : 'pdf', ci);
     const g = e.target.closest('[data-chatgo]'); if (g) { closeChat(); go(g.dataset.chatgo); }
   }
   async function ask2(q, greet, shown) {
@@ -1362,7 +1415,8 @@
       '<div class="a-stats"><div><b>' + money(m.totalPaid) + '</b><span>paid in total</span></div><div><b>' + m.payments + '</b><span>' + (m.payments === 1 ? 'payment' : 'payments') + '</span></div><div><b>' + m.renewals + '</b><span>' + (m.renewals === 1 ? 'renewal' : 'renewals') + '</span></div></div>' +
       (m.since ? '<div class="small muted">Member since ' + fd(m.since) + (m.flex ? ' · flexible (any batch)' : '') + (m.service ? ' · ' + h(m.service) : '') + '</div>' : '') +
       (m.history.length ? '<div class="a-hist">' + m.history.slice(0, 5).map((p) => '<div><span>' + fd(p.date) + ' · ' + h(p.plan) + (p.type === 'Renewal' ? ' (renewal)' : '') + '</span><b>' + money(p.fee) + '</b></div>').join('') + '</div>' : '') +
-      (wa ? '<a class="btn wa sm" target="_blank" rel="noopener" href="https://wa.me/' + wa + '">' + icon('wa') + 'WhatsApp ' + h(first(name)) + '</a>' : '') + '</div>';
+      '<div class="row" style="gap:8px">' + (wa ? '<a class="btn wa sm" target="_blank" rel="noopener" href="https://wa.me/' + wa + '">' + icon('wa') + 'WhatsApp ' + h(first(name)) + '</a>' : '') +
+      (m.history.length && m.history[0].row ? '<button class="btn ghost sm" type="button" data-chatinv="' + m.history[0].row + '" data-iref="' + h(m.ref) + '">' + icon('download') + 'Latest invoice</button>' : '') + '</div></div>';
   }
 
   /* ---------------- install (PWA) ---------------- */

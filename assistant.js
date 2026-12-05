@@ -181,7 +181,7 @@
         ref: cur.ref, status: cur.status, plan: cur.plan, batch: cur.batch, flex: cur.flex, service: cur.service, city: cur.city, phone: cur.phone,
         start: cur.start, end: cur.end, daysLeft: dl, totalPaid: paid.reduce((a, r) => a + (r.fee || 0), 0), payments: paid.length,
         renewals: paid.filter((r) => r.type === 'Renewal').length, since: (mine.map((r) => r.start || r.payDate).filter(Boolean).sort()[0]) || '',
-        history: paid.slice().sort(by('payDate', true)).map((r) => ({ date: r.payDate, plan: r.plan, fee: r.fee, mode: r.mode, type: r.type }))
+        history: paid.filter((r) => r.fee > 0).sort(by('payDate', true)).map((r) => ({ row: r.row, date: r.payDate, plan: r.plan, fee: r.fee, mode: r.mode, type: r.type }))
       }, text: '', chips: [] };
     }
 
@@ -189,6 +189,10 @@
     if (FIN_RE.test(q)) {
       if (!data.finance) return { kind: 'needFinance' };
       return financeAnswer(q, data, ty);
+    }
+
+    if (has(q, /\b(invoice|invoices|bill|receipt)\b/)) {
+      return { kind: 'help', title: 'Invoices', text: 'Type the member’s name (e.g. “Priya invoice”) and I’ll show their card with a Latest invoice button. All their invoices are in Members → tap the name → Invoices.', chips: [] };
     }
 
     // pending verification
