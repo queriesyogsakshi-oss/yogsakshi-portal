@@ -137,7 +137,7 @@
     layer.innerHTML = ''; document.body.style.overflow = '';
     const c = layerClose; layerClose = null; if (c) c();
   }
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { hideTip(); if (askClose) askClose(); else closeLayer(); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { hideTip(); if (askClose) askClose(); else if (layer.innerHTML) closeLayer(); else if (chatOpen()) closeChat(); } });
 
   let askClose = null;
   function ask(o) {
@@ -249,7 +249,7 @@
   function logout(expired) {
     if (S.token && !expired) api('apiLogout', S.token).catch(() => {});
     S.token = null; S.user = null; S.meta = null; S.cache = {}; store.set('ys_t', null);
-    closeLayer(); hideTip();
+    closeLayer(); hideTip(); unmountAssistant();
     renderLogin(expired ? 'Your session ended. Please sign in again.' : '');
   }
 
@@ -287,7 +287,7 @@
     document.getElementById('lo').onclick = () => logout();
     document.getElementById('ref').onclick = () => refresh(document.getElementById('ref'));
     document.getElementById('mref').onclick = () => refresh(document.getElementById('mref'));
-    setupInstall();
+    setupInstall(); mountAssistant();
     const want = (location.hash || '').replace(/^#\/?/, '');
     go(keys.indexOf(want) >= 0 ? want : keys[0], true);
     // badge counts in the background
@@ -600,7 +600,7 @@
           box.classList.add('ok');
           box.innerHTML = '<div class="okline"><svg class="check-anim" viewBox="0 0 44 44"><circle cx="22" cy="22" r="22"/><path d="M13 22.5l6 6 12-13"/></svg><div><b>' + h(res.name) + ' is enrolled</b>' +
             '<div class="small muted">' + h(res.plan) + ' · ' + fd(res.start) + ' → ' + fd(res.end) + ' · ' + h(res.batch) + ' · confirmation email sent</div></div></div>';
-          delete S.cache.overview; delete S.cache.members;
+          delete S.cache.overview; delete S.cache.members; CHAT.loadedAt = 0;
           const left = list.filter((x, j) => j !== i && !document.getElementById('v' + j).classList.contains('ok')).length;
           setBadge('verify', left);
           toast(res.name + ' verified');
@@ -1007,6 +1007,111 @@
         } catch (e) { toast(e.message, true); }
       });
     } catch (e) { lb.innerHTML = '<h2>Leave request</h2><p class="muted">' + h(e.message) + '</p>'; }
+  }
+
+  /* ---------------- studio assistant (admins) ---------------- */
+  const CHAT = { el: null, data: null, loadedAt: 0, loading: null };
+  function mountAssistant() {
+    if (!S.user || S.user.role !== 'Admin' || !window.YSAssistant || document.getElementById('askFab')) return;
+    const fab = document.createElement('button');
+    fab.id = 'askFab'; fab.className = 'ask-fab'; fab.setAttribute('aria-label', 'Ask the studio assistant');
+    fab.innerHTML = icon('sparkle') + '<span>Ask</span>';
+    fab.onclick = openChat;
+    document.body.appendChild(fab);
+  }
+  function unmountAssistant() {
+    ['askFab', 'chatWrap'].forEach((id) => { const e = document.getElementById(id); if (e) e.remove(); });
+    CHAT.el = null; CHAT.data = null; CHAT.loadedAt = 0; CHAT.loading = null;
+  }
+  function chatOpen() { return !!(CHAT.el && !CHAT.el.hidden); }
+  function closeChat() { if (!CHAT.el) return; CHAT.el.hidden = true; document.body.classList.remove('chat-on'); const f = document.getElementById('askFab'); if (f) f.focus(); }
+  function loadChatData(force) {
+    if (!force && CHAT.data && Date.now() - CHAT.loadedAt < 60000) return Promise.resolve(CHAT.data);
+    if (CHAT.loading) return CHAT.loading;
+    CHAT.loading = call('apiAssistant').then((d) => { CHAT.data = d; CHAT.loadedAt = Date.now(); return d; }).finally(() => { CHAT.loading = null; });
+    return CHAT.loading;
+  }
+  function openChat() {
+    if (!CHAT.el) {
+      const w = document.createElement('div'); w.id = 'chatWrap'; w.hidden = true;
+      w.innerHTML = '<div class="chat-scrim" data-cx></div><section class="chat" role="dialog" aria-label="Studio assistant">' +
+        '<header><span class="chat-ic">' + icon('sparkle') + '</span><div class="grow"><b>Studio assistant</b><span>Answers from your Sheet · private</span></div>' +
+        '<button class="icon-btn" id="chatRef" aria-label="Reload data" title="Reload data">' + icon('refresh') + '</button><button class="icon-btn" data-cx aria-label="Close">' + icon('x') + '</button></header>' +
+        '<div class="chat-body" id="chatBody" aria-live="polite"></div>' +
+        '<form class="chat-in" id="chatForm" autocomplete="off"><input id="chatQ" placeholder="Ask about renewals, business, a member…" aria-label="Your question" maxlength="200">' +
+        '<button class="btn" aria-label="Send">' + icon('send') + '</button></form></section>';
+      document.body.appendChild(w); CHAT.el = w;
+      w.querySelectorAll('[data-cx]').forEach((b) => (b.onclick = closeChat));
+      document.getElementById('chatForm').onsubmit = (e) => { e.preventDefault(); const i = document.getElementById('chatQ'); const q = i.value.trim(); if (q) { i.value = ''; ask2(q); } };
+      document.getElementById('chatRef').onclick = () => {
+        const b = document.getElementById('chatRef'); b.classList.add('spinning');
+        loadChatData(true).then(() => toast('Assistant data refreshed')).catch((e) => toast(e.message, true)).finally(() => b.classList.remove('spinning'));
+      };
+      document.getElementById('chatBody').addEventListener('click', onChatClick);
+    }
+    CHAT.el.hidden = false; document.body.classList.add('chat-on');
+    const body = document.getElementById('chatBody');
+    if (!body.children.length) ask2('', true);
+    else loadChatData().catch(() => {});
+    setTimeout(() => document.getElementById('chatQ').focus(), 80);
+  }
+  function onChatClick(e) {
+    const q = e.target.closest('[data-q]'); if (q) return ask2(q.dataset.q);
+    const it = e.target.closest('.a-it');
+    if (it && it.dataset.ref) return ask2(it.dataset.ref, false, it.querySelector('b').textContent);
+    if (it && it.dataset.batch) return ask2('members in ' + it.dataset.batch);
+    const sa = e.target.closest('[data-showall]');
+    if (sa) { sa.parentElement.querySelectorAll('.a-it[hidden]').forEach((x) => (x.hidden = false)); sa.remove(); return; }
+    const g = e.target.closest('[data-chatgo]'); if (g) { closeChat(); go(g.dataset.chatgo); }
+  }
+  async function ask2(q, greet, shown) {
+    const body = document.getElementById('chatBody');
+    if (!greet) body.insertAdjacentHTML('beforeend', '<div class="msg me"><div class="bubble">' + h(shown || q) + '</div></div>');
+    const typing = document.createElement('div'); typing.className = 'msg bot'; typing.innerHTML = '<div class="bubble typing"><i></i><i></i><i></i></div>';
+    body.appendChild(typing); body.scrollTop = body.scrollHeight;
+    try {
+      const [data] = await Promise.all([loadChatData(), new Promise((r) => setTimeout(r, greet ? 150 : 380))]);
+      const a = window.YSAssistant.answer(greet ? 'hi' : q, data);
+      typing.outerHTML = botHtml(a);
+    } catch (e) {
+      typing.outerHTML = '<div class="msg bot"><div class="bubble"><p class="a-x">Couldn’t read the data: ' + h(e.message) + '</p></div></div>';
+    }
+    const last = body.lastElementChild; countUps(last);
+    const top = last.offsetTop - 12;
+    body.scrollTop = last.offsetHeight > body.clientHeight - 40 ? top : body.scrollHeight;
+  }
+  function botHtml(a) {
+    let s = '<div class="msg bot rise"><div class="bubble">';
+    if (a.title && a.kind !== 'member') s += '<div class="a-t">' + h(a.title) + '</div>';
+    if (a.big !== undefined) {
+      const num = typeof a.big === 'number';
+      s += '<div class="a-big"><b' + (num ? ' data-count="' + a.big + '"' : '') + '>' + h(num ? 0 : a.big) + '</b><span>' + h(a.bigLabel || '') + '</span></div>';
+    }
+    if (a.member) s += memberCard(a.title, a.member);
+    if (a.text) s += '<p class="a-x">' + h(a.text).replace(/\n/g, '<br>') + '</p>';
+    if (a.items && a.items.length) {
+      s += '<div class="a-list">' + a.items.map((it, i) => '<button class="a-it" type="button"' + (i >= 6 ? ' hidden' : '') + (it.ref ? ' data-ref="' + h(it.ref) + '"' : '') + (it.batch ? ' data-batch="' + h(it.batch) + '"' : '') +
+        (it.ref || it.batch ? '' : ' tabindex="-1"') + '>' + (it.batch ? '<span class="a-bdot">' + icon('members') + '</span>' : avatar(it.name)) +
+        '<span class="a-n"><b>' + h(it.name) + '</b><span>' + h(it.sub || '') + '</span></span>' + (it.right ? '<span class="a-r ' + (it.tone || '') + '">' + h(it.right) + '</span>' : '') + '</button>').join('') +
+        (a.items.length > 6 ? '<button class="btn quiet sm" type="button" data-showall>Show all ' + a.items.length + '</button>' : '') + '</div>';
+    }
+    if (a.action) s += '<button class="btn sm a-act" type="button" data-chatgo="' + h(a.action.go) + '">' + h(a.action.label) + icon('arrow') + '</button>';
+    s += '</div>';
+    if (a.chips && a.chips.length) s += '<div class="a-chips">' + a.chips.map((c) => '<button type="button" data-q="' + h(c) + '">' + h(c) + '</button>').join('') + '</div>';
+    return s + '</div>';
+  }
+  function memberCard(name, m) {
+    let pct = 0;
+    if (m.start && m.end) { const tot = diffDays(m.end, m.start) + 1, done = diffDays(todayIso(), m.start) + 1; pct = Math.max(0, Math.min(100, done / tot * 100)); }
+    const wa = String(m.phone || '').replace(/\D/g, '');
+    return '<div class="a-mem"><div class="person">' + avatar(name) + '<div class="t"><b>' + h(name) + '</b><span>' + h([m.ref, m.batch].filter(Boolean).join(' · ')) + '</span></div><span style="margin-left:auto">' + chip(m.status) + '</span></div>' +
+      '<div class="a-plan"><div class="row" style="justify-content:space-between"><b>' + h(m.plan || '—') + ' plan</b><span class="small muted">' +
+      (m.daysLeft == null ? '' : m.daysLeft >= 0 ? plural(m.daysLeft, 'day') + ' left' : 'ended ' + plural(-m.daysLeft, 'day') + ' ago') + '</span></div>' +
+      '<div class="track" style="margin-top:8px"><div style="width:' + pct.toFixed(1) + '%"></div></div><div class="row small muted" style="justify-content:space-between;margin-top:5px"><span>' + fd(m.start) + '</span><span>' + fd(m.end) + '</span></div></div>' +
+      '<div class="a-stats"><div><b>' + money(m.totalPaid) + '</b><span>paid in total</span></div><div><b>' + m.payments + '</b><span>' + (m.payments === 1 ? 'payment' : 'payments') + '</span></div><div><b>' + m.renewals + '</b><span>' + (m.renewals === 1 ? 'renewal' : 'renewals') + '</span></div></div>' +
+      (m.since ? '<div class="small muted">Member since ' + fd(m.since) + (m.flex ? ' · flexible (any batch)' : '') + (m.service ? ' · ' + h(m.service) : '') + '</div>' : '') +
+      (m.history.length ? '<div class="a-hist">' + m.history.slice(0, 5).map((p) => '<div><span>' + fd(p.date) + ' · ' + h(p.plan) + (p.type === 'Renewal' ? ' (renewal)' : '') + '</span><b>' + money(p.fee) + '</b></div>').join('') + '</div>' : '') +
+      (wa ? '<a class="btn wa sm" target="_blank" rel="noopener" href="https://wa.me/' + wa + '">' + icon('wa') + 'WhatsApp ' + h(first(name)) + '</a>' : '') + '</div>';
   }
 
   /* ---------------- install (PWA) ---------------- */
