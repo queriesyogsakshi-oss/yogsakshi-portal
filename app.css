@@ -755,3 +755,16 @@ body.chat-on .ask-fab { opacity: 0; pointer-events: none; }
 .inv-it { flex-wrap: wrap; }
 .inv-it .acts .btn span { font-size: 12.5px; }
 .drawer .inv-it .acts { width: 100%; justify-content: flex-start; }
+
+/* ---------- evening payment check (provisional / declined) ---------- */
+.chip svg { width: 13px; height: 13px; flex: none; }
+.vstate { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+.vcard.is-declined { background: #fff8f6; border-color: #f0d2cb; }
+.vcard.is-declined .warn-note { background: #fde7e2; }
+.dec-ic { width: 44px; height: 44px; border-radius: 50%; background: var(--bad-soft); color: var(--bad); display: grid; place-items: center; flex: none; }
+.dec-ic svg { width: 22px; height: 22px; }
+.chip.has-ic::before { display: none; }
+@media (max-width: 640px) {
+  .vcard .foot > .grow { flex: 1 1 100%; }
+  .vcard .foot .btn { flex: 1 1 0; justify-content: center; }
+}

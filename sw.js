@@ -1,5 +1,5 @@
 /* Yog Sakshi portal — offline shell. Always tries the network first so updates show up straight away. */
-const CACHE = 'ys-portal-v5';
+const CACHE = 'ys-portal-v7';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'assistant.js', 'config.js', 'logo.svg', 'logo-white.svg',
   'lotus-white.svg', 'manifest.webmanifest', 'favicon.svg', 'icon-192.png', 'icon-512.png',
   'jakarta-400.woff2', 'jakarta-500.woff2', 'jakarta-600.woff2', 'jakarta-700.woff2', 'fraunces.woff2'];

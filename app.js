@@ -100,7 +100,7 @@
   function chip(st) {
     const map = { 'Active': 'ok', 'Active (renewed)': 'ok', 'Held': 'ok', 'Approved': 'ok', 'Added': 'ok', 'Expiring soon': 'warn', 'Pending': 'warn',
       'Upcoming': 'info', 'Today': 'info', 'Demo booked': 'pink', 'Demo today': 'pink', 'Expired': 'bad', 'Cancelled': 'bad', 'Rejected': 'bad',
-      'Removed': 'bad', 'Not activated': 'violet', 'Withdrawn': 'plain', 'Demo done': 'plain' };
+      'Removed': 'bad', 'Not activated': 'violet', 'Withdrawn': 'plain', 'Demo done': 'plain', 'Provisional': 'warn', 'Declined': 'bad' };
     return '<span class="chip ' + (map[st] || 'plain') + '">' + h(st || '—') + '</span>';
   }
   const opts = (list, sel) => list.map((x) => '<option' + (x === sel ? ' selected' : '') + '>' + h(x) + '</option>').join('');
@@ -281,6 +281,7 @@
       '<main class="main"><div class="mbar"><img src="logo.svg" alt="Yog Sakshi Studio"><span class="sp"></span><button class="icon-btn" id="mref" aria-label="Refresh">' + icon('refresh') + '</button>' +
       '<button class="avatar" id="menuBtn" aria-label="Menu" style="background:' + avColor(S.user.name) + '">' + h(initials(S.user.name)) + '</button></div>' +
       (meta.testMode ? '<div class="banner">' + icon('alert') + '<span><b>Test mode is on.</b> Every email goes only to ' + h(meta.testMode) + '. Clear it in the Settings tab to go live.</span></div>' : '') +
+      (S.user.role === 'Admin' && !meta.mailImported && meta.importedCount ? '<div class="banner" style="background:var(--info-soft);color:#2c4f8f;border-color:#cfdaf0">' + icon('mail') + '<span><b>' + plural(meta.importedCount, 'existing member') + ' get no emails</b> until they renew. To change that, set “Email existing (imported) members” to Yes in the Settings tab.</span></div>' : '') +
       '<div class="topbar"><div class="ttl"><h1 id="pt"></h1><div class="date" id="pdate"></div></div><button class="icon-btn hide-sm" id="ref" title="Refresh" aria-label="Refresh">' + icon('refresh') + '</button></div>' +
       '<div id="view"></div></main>' +
       (keys.length > 1 ? '<nav class="bnav" id="bnav">' + bottom.map((k) => k === '_more'
@@ -581,44 +582,85 @@
   }
 
   /* ---------------- verify ---------------- */
+  function payState(r) {
+    if (r.status === 'Declined') return '<span class="chip bad has-ic">' + icon('ban') + 'Declined</span>';
+    if (/^Balance/.test(r.declined || '')) return '<span class="chip info has-ic">' + icon('rupee') + 'Balance paid</span>';
+    if (r.status === 'Provisional') return '<span class="chip warn has-ic">' + icon('mail') + 'Welcome sent · first class ' + fd(r.start, true) + '</span>';
+    if (/Waiting for Razorpay/.test(r.welcome || '')) return '<span class="chip plain has-ic">' + icon('clock') + 'No welcome yet · waiting for the receipt</span>';
+    return '';
+  }
   function renderVerify(list) {
-    setBadge('verify', list.length);
+    const open = list.filter((r) => r.status !== 'Declined');
+    setBadge('verify', open.length);
     const m = S.meta;
-    const sum = list.reduce((a, r) => a + (Number(r.fee) || 0), 0);
-    view().innerHTML = '<p class="lead">Check the payment, fix the plan if needed, then press <b>Verify &amp; enrol</b>. The client gets their confirmation email straight away.</p>' +
-      (list.length ? '<div class="row" style="margin-bottom:14px"><span class="chip warn plain">' + plural(list.length, 'payment') + ' waiting</span><span class="chip plain">' + money(sum) + ' in total</span></div><div class="vcards">' +
+    const sum = open.reduce((a, r) => a + (Number(r.fee) || 0), 0);
+    view().innerHTML = '<p class="lead">Check each payment against the plan (is the amount right for 1 / 3 / 6 months?). <b>Approve</b> confirms the plan; <b>Decline</b> emails the client the balance and stops their class links. New members already got their welcome and first class link.</p>' +
+      (list.length ? '<div class="row" style="margin-bottom:14px"><span class="chip warn plain">' + plural(open.length, 'payment') + ' to check</span><span class="chip plain">' + money(sum) + ' in total</span>' +
+        (list.length > open.length ? '<span class="chip bad plain">' + (list.length - open.length) + ' declined · waiting for balance</span>' : '') + '</div><div class="vcards">' +
         list.map((r, i) => {
           const rec = r.mode === 'Razorpay' ? (r.receipt ? '<span class="chip ok">' + h(r.receipt) + '</span>' : '<span class="chip warn">Receipt not found yet</span>') : '<span class="chip plain">Bank / UPI</span>';
-          return '<div class="vcard rise" id="v' + i + '" style="animation-delay:' + Math.min(i, 6) * 50 + 'ms"><div class="top"><div class="person">' + avatar(r.name) + '<div class="t"><b>' + h(r.name) + '</b><span>' + h(r.ref) + ' · ' + h(r.type || 'Added by hand') + '</span></div></div>' +
+          const st = payState(r);
+          return '<div class="vcard rise' + (r.status === 'Declined' ? ' is-declined' : '') + '" id="v' + i + '" style="animation-delay:' + Math.min(i, 6) * 50 + 'ms"><div class="top"><div class="person">' + avatar(r.name) + '<div class="t"><b>' + h(r.name) + '</b><span>' + h(r.ref) + ' · ' + h(r.type || 'Added by hand') + '</span></div></div>' +
             '<div class="pay"><div class="amt">' + money(r.fee) + '</div><div class="small muted">' + h([r.mode, r.payDate ? 'paid ' + fd(r.payDate) : '', r.payId].filter(Boolean).join(' · ')) + '</div><div style="margin-top:6px">' + rec + '</div></div></div>' +
+            (st ? '<div class="vstate">' + st + '</div>' : '') +
             '<div class="small muted" style="margin-top:8px">' + h([r.phone, r.email, r.city].filter(Boolean).join(' · ')) + '</div>' +
+            (r.declined ? '<div class="warn-note">' + h(r.declined) + '</div>' : '') +
             (r.notes ? '<div class="warn-note">' + h(r.notes) + '</div>' : '') +
             '<div class="fields"><div><label class="lb">Plan</label><select data-k="plan">' + opts(m.plans, r.plan) + '</select></div>' +
             '<div><label class="lb" data-sl>' + (r.plan === 'Demo' ? 'Demo date' : 'Start date') + '</label><input type="date" data-k="start" value="' + h(r.start) + '"></div>' +
             '<div><label class="lb">Batch</label><select data-k="batch">' + opts(m.batches.map((b) => b.name), r.batch) + '</select></div>' +
             '<div style="padding-bottom:9px"><label class="switch"><input type="checkbox" data-k="flex"' + (r.flex ? ' checked' : '') + '><i></i>Flexible — any batch</label></div></div>' +
-            '<div class="foot"><span class="small muted grow">' + (r.service ? h(r.service) + ' · ' : '') + 'Fee ' + money(r.fee) + '</span><button class="btn sage" data-i="' + i + '">' + icon('check') + 'Verify &amp; enrol</button></div></div>';
+            '<div class="foot"><span class="small muted grow">' + (r.service ? h(r.service) + ' · ' : '') + h(r.plan || '') + ' · paid ' + money(r.fee) + '</span>' +
+            (r.status === 'Declined' ? '' : '<button class="btn ghost" data-dec="' + i + '">' + icon('ban') + 'Decline</button>') +
+            '<button class="btn sage" data-i="' + i + '">' + icon('check') + 'Approve</button></div></div>';
         }).join('') + '</div>'
-        : '<div class="card empty"><span class="big">✨</span><b>All clear.</b><p class="muted" style="margin:4px 0 0">Every payment is verified.</p></div>');
+        : '<div class="card empty"><span class="big">✨</span><b>All clear.</b><p class="muted" style="margin:4px 0 0">Every payment is checked.</p></div>');
     view().querySelectorAll('select[data-k="plan"]').forEach((sel) => (sel.onchange = () => { sel.closest('.fields').querySelector('[data-sl]').textContent = sel.value === 'Demo' ? 'Demo date' : 'Start date'; }));
+    const left = () => list.filter((x, j) => x.status !== 'Declined' && !document.getElementById('v' + j).classList.contains('ok') && !document.getElementById('v' + j).classList.contains('is-declined')).length;
     view().querySelectorAll('button[data-i]').forEach((btn) => (btn.onclick = () => {
       const i = +btn.dataset.i, r = list[i], box = document.getElementById('v' + i);
       const val = (k) => box.querySelector('[data-k="' + k + '"]');
       busy(btn, async () => {
         try {
           const res = await call('apiVerify', { row: r.row, ref: r.ref, name: r.name, plan: val('plan').value, start: val('start').value, batch: val('batch').value, flex: val('flex').checked });
-          box.classList.add('ok');
-          box.innerHTML = '<div class="okline"><svg class="check-anim" viewBox="0 0 44 44"><circle cx="22" cy="22" r="22"/><path d="M13 22.5l6 6 12-13"/></svg><div><b>' + h(res.name) + ' is enrolled</b>' +
+          box.classList.remove('is-declined'); box.classList.add('ok');
+          box.innerHTML = '<div class="okline"><svg class="check-anim" viewBox="0 0 44 44"><circle cx="22" cy="22" r="22"/><path d="M13 22.5l6 6 12-13"/></svg><div><b>' + h(res.name) + ' is approved</b>' +
             '<div class="small muted">' + h(res.plan) + ' · ' + fd(res.start) + ' → ' + fd(res.end) + ' · ' + h(res.batch) + ' · confirmation email sent</div></div>' +
             (res.fee > 0 ? '<div class="acts" style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">' + invoiceButtons(res.row, res.ref, res.email) + '</div>' : '') + '</div>';
           bindInvoiceButtons(box);
-          delete S.cache.overview; delete S.cache.members; CHAT.loadedAt = 0;
-          const left = list.filter((x, j) => j !== i && !document.getElementById('v' + j).classList.contains('ok')).length;
-          setBadge('verify', left);
-          toast(res.name + ' verified');
+          delete S.cache.overview; delete S.cache.members; delete S.cache.renewals; CHAT.loadedAt = 0;
+          setBadge('verify', left());
+          toast(res.name + ' approved');
         } catch (e) { toast(e.message, true); }
       });
     }));
+    view().querySelectorAll('button[data-dec]').forEach((btn) => (btn.onclick = () => declineModal(list[+btn.dataset.dec], document.getElementById('v' + btn.dataset.dec), left)));
+  }
+
+  function declineModal(r, box, left) {
+    openLayer('<div class="scrim" data-x></div><div class="modal" role="dialog" aria-modal="true" aria-label="Decline payment"><button class="icon-btn close" data-x aria-label="Close">' + icon('x') + '</button>' +
+      '<h3>Decline ' + h(first(r.name)) + '\'s payment?</h3><p>' + h(r.name) + ' paid <b>' + money(r.fee) + '</b> for <b>' + h(r.plan) + '</b>. They\'ll get an email asking for the balance with your Razorpay link, and no more class links until it\'s paid.</p>' +
+      '<div class="field"><label class="lb">Amount still due (₹)</label><input type="number" id="decDue" min="1" step="1" inputmode="numeric" placeholder="e.g. 500" autofocus></div>' +
+      '<div class="field" style="margin-top:12px"><label class="lb">Note for the client (optional)</label><input type="text" id="decNote" maxlength="300" placeholder="e.g. The 3-month plan is ₹3,999"></div>' +
+      '<div class="acts"><button class="btn ghost" data-x>Cancel</button><button class="btn red" id="decGo">' + icon('send') + 'Decline &amp; email client</button></div></div>');
+    const go = document.getElementById('decGo');
+    go.onclick = () => {
+      const due = document.getElementById('decDue').value, note = document.getElementById('decNote').value.trim();
+      if (!(+due > 0)) return toast('Enter the amount still due', true);
+      busy(go, async () => {
+        try {
+          const res = await call('apiDecline', { row: r.row, ref: r.ref, name: r.name, due: due, note: note });
+          closeLayer();
+          r.status = 'Declined'; r.declined = res.declined;
+          box.classList.add('is-declined');
+          box.innerHTML = '<div class="okline"><span class="dec-ic">' + icon('ban') + '</span><div><b>' + h(r.name) + ' · declined</b>' +
+            '<div class="small muted">' + money(due) + ' due · ' + (res.mailed ? 'client emailed for the balance' : 'no email address, so please message them') + '. They show here again when the balance arrives on Razorpay.</div></div></div>';
+          delete S.cache.overview; delete S.cache.renewals;
+          setBadge('verify', left());
+          toast(r.name + ' declined · ' + money(due) + ' due');
+        } catch (e) { toast(e.message, true); }
+      });
+    };
   }
 
   /* ---------------- members ---------------- */
@@ -756,7 +798,7 @@
       fg.style.strokeDashoffset = (CIRC * (1 - (total ? doneN / total : 1))).toFixed(1);
       document.getElementById('rtx').textContent = total ? doneN + '/' + total : '✓';
     };
-    const line = (r) => '<div class="grow"><b>' + h(r.name) + '</b> <span class="small muted">' + h(r.ref) + '</span><div class="meta">' +
+    const line = (r) => '<div class="grow"><b>' + h(r.name) + '</b> <span class="small muted">' + h(r.ref) + '</span>' + (r.declined ? ' <span class="chip bad">Payment declined</span>' : '') + '<div class="meta">' +
       [h(r.phone), h(r.batch), h(r.plan), r.end ? 'ends ' + fd(r.end) : '', r.waLast ? 'WhatsApp sent ' + fd(r.waLast) : ''].filter(Boolean).join(' · ') + '</div></div>';
     const waBtn = (url, label) => (url ? '<a class="btn wa sm" href="' + h(url) + '" target="_blank" rel="noopener" data-wa-open>' + icon('wa') + (label || 'WhatsApp') + '</a>' : '<span class="chip plain">no phone</span>');
     const sec = (title, list, acts, note, badge) => '<h2 class="sec">' + h(title) + '<span class="count' + (list.length ? '' : ' zero') + '">' + list.length + '</span></h2>' + (note ? '<p class="small muted" style="margin:-6px 0 12px">' + note + '</p>' : '') +
@@ -768,7 +810,7 @@
       '<div class="small muted" style="margin-top:4px">Same days as the reminder emails — 7, 5 and 2 days before, on the day, and after the plan ends. The button opens the message already written.</div></div></div>' +
       '<div class="ren-k">' + k('Ending in 7 days', c.expiring, 'clock') + k('Ending today', c.expiringToday, 'alert', true) + k('Expired · last 30 days', c.expired, 'ban') + k('Renewed today', c.renewedToday, 'check') + '</div></div>' +
       sec('WhatsApp these members today', d.message, (r) => waBtn(r.wa) + '<button class="btn ghost sm" data-wa="' + h(r.ref) + '">' + icon('check') + 'Mark sent</button>') +
-      sec('Remove from the WhatsApp community', d.removeCommunity, (r) => '<button class="btn ghost sm" data-comm="Removed" data-ref="' + h(r.ref) + '">' + icon('userminus') + 'Mark removed</button>', 'Their plan has ended and they haven\'t renewed.') +
+      sec('Remove from the WhatsApp community', d.removeCommunity, (r) => '<button class="btn ghost sm" data-comm="Removed" data-ref="' + h(r.ref) + '">' + icon('userminus') + 'Mark removed</button>', 'Their plan has ended and they haven\'t renewed, or their payment was declined.') +
       sec('Add to the WhatsApp community', d.addCommunity, (r) => waBtn(r.wa ? r.wa.split('?')[0] : '', 'Chat') + '<button class="btn ghost sm" data-comm="Added" data-ref="' + h(r.ref) + '">' + icon('userplus') + 'Mark added</button>', 'Active or starting soon, but not marked as added yet.') +
       sec('Ending in the next 7 days', d.expiring, (r) => waBtn(r.wa)) +
       sec('Expired in the last 30 days', d.expired, (r) => waBtn(r.wa)) +
